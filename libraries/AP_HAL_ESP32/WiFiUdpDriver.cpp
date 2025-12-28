@@ -248,8 +248,8 @@ void WiFiUdpDriver::initialize_wifi()
     ESP_ERROR_CHECK(esp_wifi_init(&cfg));
 
     // Defensive copy to prevent buffer overflow if SSID/password exceeds buffer size
-    snprintf((char *)wifi_config.ap.ssid, WIFI_SSID, sizeof(wifi_config.ap.ssid));
-    snprintf((char *)wifi_config.ap.password, WIFI_PWD, sizeof(wifi_config.ap.password));
+    snprintf((char *)wifi_config.sta.ssid,sizeof(wifi_config.sta.ssid), "%s",WIFI_SSID_STATION);
+    snprintf((char *)wifi_config.sta.password,sizeof(wifi_config.sta.password),"%s",WIFI_PWD);
     wifi_config.ap.ssid_len = strlen(WIFI_SSID),
     wifi_config.ap.max_connection = WIFI_MAX_CONNECTION,
     wifi_config.ap.authmode = WIFI_AUTH_WPA2_PSK;
@@ -297,8 +297,8 @@ void WiFiUdpDriver::initialize_wifi()
                                                         &instance_got_ip));
     
     // Defensive copy: prevents buffer overflow if SSID/password exceeds buffer size
-    snprintf((char *)wifi_config.sta.ssid, WIFI_SSID_STATION, sizeof(wifi_config.sta.ssid));
-    snprintf((char *)wifi_config.sta.password, WIFI_PWD, sizeof(wifi_config.sta.password));
+    snprintf((char *)wifi_config.sta.ssid,sizeof(wifi_config.sta.ssid), "%s",WIFI_SSID_STATION);
+    snprintf((char *)wifi_config.sta.password,sizeof(wifi_config.sta.password),"%s",WIFI_PWD);
     wifi_config.sta.threshold.authmode = WIFI_AUTH_OPEN;
     wifi_config.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
 
