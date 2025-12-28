@@ -279,8 +279,8 @@ void WiFiDriver::initialize_wifi()
     ESP_ERROR_CHECK(esp_wifi_init(&cfg));
 
 
-    snprintf((char *)wifi_config.ap.ssid,sizeof(wifi_config.ap.ssid),"%s",WIFI_SSID);
-    snprintf((char *)wifi_config.ap.password,sizeof(wifi_config.ap.password), "%s", WIFI_PWD);
+    snprintf((char *)wifi_config.sta.ssid,sizeof(wifi_config.sta.ssid), "%s",WIFI_SSID_STATION);
+    snprintf((char *)wifi_config.sta.password,sizeof(wifi_config.sta.password),"%s",WIFI_PWD);
     wifi_config.ap.ssid_len = strlen(WIFI_SSID),
     wifi_config.ap.max_connection = WIFI_MAX_CONNECTION,
     wifi_config.ap.authmode = WIFI_AUTH_WPA2_PSK;
@@ -328,8 +328,8 @@ void WiFiDriver::initialize_wifi()
                                                         &instance_got_ip));
 
     // Defensive copy: prevents buffer overflow if SSID/password exceeds buffer size
-    snprintf((char *)wifi_config.ap.ssid,sizeof(wifi_config.ap.ssid),"%s",WIFI_SSID);
-    snprintf((char *)wifi_config.ap.password,sizeof(wifi_config.ap.password), "%s", WIFI_PWD);
+    snprintf((char *)wifi_config.sta.ssid,sizeof(wifi_config.sta.ssid), "%s",WIFI_SSID_STATION);
+    snprintf((char *)wifi_config.sta.password,sizeof(wifi_config.sta.password),"%s",WIFI_PWD);
     wifi_config.sta.threshold.authmode = WIFI_AUTH_OPEN;
     wifi_config.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
 
