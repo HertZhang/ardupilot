@@ -18,6 +18,7 @@
 #include <AP_HAL_ESP32/Scheduler.h>
 
 #include <sys/param.h>
+#include <errno.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/event_groups.h"
@@ -51,15 +52,15 @@ void WiFiDriver::_begin(uint32_t b, uint16_t rxS, uint16_t txS)
     if (_state == NOT_INITIALIZED) {
         initialize_wifi();
 
-    // keep main tasks that need speed on CPU 0
-    // pin potentially slow stuff to CPU 1, as we have disabled the WDT on that core.
-    #define FASTCPU 0
-    #define SLOWCPU 1
+        // keep main tasks that need speed on CPU 0
+        // pin potentially slow stuff to CPU 1, as we have disabled the WDT on that core.
+        #define FASTCPU 0
+        #define SLOWCPU 1
 
-	if (xTaskCreatePinnedToCore(_wifi_thread, "APM_WIFI1", Scheduler::WIFI_SS1, this, Scheduler::WIFI_PRIO1, &_wifi_task_handle, SLOWCPU) != pdPASS) {
-           hal.console->printf("FAILED to create task _wifi_thread on SLOWCPU\n");
+        if (xTaskCreatePinnedToCore(_wifi_thread, "APM_WIFI1", Scheduler::WIFI_SS1, this, Scheduler::WIFI_PRIO1, &_wifi_task_handle, SLOWCPU) != pdPASS) {
+            hal.console->printf("FAILED to create task _wifi_thread on SLOWCPU\n");
         } else {
-           hal.console->printf("OK created task _wifi_thread for TCP with PORT 5760 on SLOWCPU\n");
+            hal.console->printf("OK created task _wifi_thread for TCP with PORT 5760 on SLOWCPU\n");
         }
 
         _readbuf.set_size(RX_BUF_SIZE);
@@ -70,7 +71,28 @@ void WiFiDriver::_begin(uint32_t b, uint16_t rxS, uint16_t txS)
 
 void WiFiDriver::_end()
 {
-    //TODO
+    // Close all client sockets
+    for (unsigned short i = 0; i < WIFI_MAX_CONNECTION; ++i) {
+        if (socket_list[i] >= 0) {
+            shutdown(socket_list[i], 0);
+            close(socket_list[i]);
+            socket_list[i] = -1;
+        }
+    }
+
+    // Close listening socket
+    if (accept_socket >= 0) {
+        close(accept_socket);
+        accept_socket = -1;
+    }
+
+    _state = NOT_INITIALIZED;
+
+    // Optionally, delete the WiFi task if still running
+    if (_wifi_task_handle) {
+        vTaskDelete(_wifi_task_handle);
+        _wifi_task_handle = nullptr;
+    }
 }
 
 void WiFiDriver::_flush()
@@ -110,7 +132,11 @@ ssize_t WiFiDriver::_read(uint8_t *buf, uint16_t count)
     if (_state != CONNECTED) {
         return 0;
     }
-    return _readbuf.read(buf, count);
+
+    _read_mutex.take_blocking();
+    ssize_t ret = _readbuf.read(buf, count);
+    _read_mutex.give();
+    return ret;
 }
 
 bool WiFiDriver::start_listen()
@@ -120,33 +146,40 @@ bool WiFiDriver::start_listen()
         accept_socket = -1;
         return false;
     }
-    int opt;
+
+    int opt = 1; // Initialize before using
     setsockopt(accept_socket, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+
     struct sockaddr_in destAddr;
     destAddr.sin_addr.s_addr = htonl(INADDR_ANY);
     destAddr.sin_family = AF_INET;
     destAddr.sin_port = htons(5760);
+
     int err = bind(accept_socket, (struct sockaddr *)&destAddr, sizeof(destAddr));
     if (err != 0) {
         close(accept_socket);
-        accept_socket = 0;
+        accept_socket = -1;
         return false;
     }
+
+    // Make socket non-blocking
+    fcntl(accept_socket, F_SETFL, O_NONBLOCK);
+
     err = listen(accept_socket, 5);
     if (err != 0) {
         close(accept_socket);
         accept_socket = -1;
         return false;
     }
-    return true;
 
+    return true;
 }
 
 bool WiFiDriver::try_accept()
 {
     struct sockaddr_in sourceAddr;
     socklen_t addrLen = sizeof(sourceAddr);
-    short i = available_socket();
+    unsigned short i = available_socket();
     if (i != WIFI_MAX_CONNECTION) {
         socket_list[i] = accept(accept_socket, (struct sockaddr *)&sourceAddr, &addrLen);
         if (socket_list[i] >= 0) {
@@ -164,10 +197,10 @@ bool WiFiDriver::read_data()
         do {
             count = recv(socket_list[i], (void *)_buffer, sizeof(_buffer), 0);
             if (count > 0) {
+                _read_mutex.take_blocking();
                 _readbuf.write(_buffer, count);
-                if (count == sizeof(_buffer)) {
-                    _more_data = true;
-                }
+                _read_mutex.give();
+                _more_data = true;
             } else if (count < 0 && errno != EAGAIN) {
                 shutdown(socket_list[i], 0);
                 close(socket_list[i]);
@@ -191,9 +224,7 @@ bool WiFiDriver::write_data()
                 count = send(socket_list[i], (void*) _buffer, count, 0);
                 if (count > 0) {
                     _writebuf.advance(count);
-                    if (count == sizeof(_buffer)) {
-                        _more_data = true;
-                    }
+                    _more_data = true;
                 } else if (count < 0 && errno != EAGAIN) {
                     shutdown(socket_list[i], 0);
                     close(socket_list[i]);
@@ -204,8 +235,8 @@ bool WiFiDriver::write_data()
                 }
             }
         } while (count > 0);
+        _write_mutex.give();
     }
-    _write_mutex.give();
     return true;
 }
 
@@ -263,14 +294,14 @@ void WiFiDriver::initialize_wifi()
     bzero(&wifi_config, sizeof(wifi_config));
 
 /*
-	Acting as an Access Point (softAP)
+    Acting as an Access Point (softAP)
 */
 #if !WIFI_STATION
 #ifndef WIFI_SSID
     #define WIFI_SSID "ardupilot"
 #endif
 #ifndef WIFI_CHANNEL
-	#define WIFI_CHANNEL 1
+    #define WIFI_CHANNEL 1
 #endif
 
     esp_netif_create_default_wifi_ap();
@@ -278,11 +309,10 @@ void WiFiDriver::initialize_wifi()
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&cfg));
 
-
-    strcpy((char *)wifi_config.ap.ssid, WIFI_SSID);
-    strcpy((char *)wifi_config.ap.password, WIFI_PWD);
-    wifi_config.ap.ssid_len = strlen(WIFI_SSID),
-    wifi_config.ap.max_connection = WIFI_MAX_CONNECTION,
+    snprintf((char *)wifi_config.ap.ssid, sizeof(wifi_config.ap.ssid),"%s",WIFI_SSID);
+    snprintf((char *)wifi_config.ap.password,sizeof(wifi_config.ap.password),"%s",WIFI_PWD);
+    wifi_config.ap.ssid_len = strlen(WIFI_SSID);
+    wifi_config.ap.max_connection = WIFI_MAX_CONNECTION;
     wifi_config.ap.authmode = WIFI_AUTH_WPA2_PSK;
     wifi_config.ap.channel = WIFI_CHANNEL;
 
@@ -298,7 +328,7 @@ void WiFiDriver::initialize_wifi()
                         wifi_config.ap.ssid, wifi_config.ap.password, wifi_config.ap.channel);
 
 /*
-	Acting as a Station (WiFi Client)
+    Acting as a Station (WiFi Client)
 */
 #else
 #ifndef WIFI_SSID_STATION
@@ -327,8 +357,9 @@ void WiFiDriver::initialize_wifi()
                                                         NULL,
                                                         &instance_got_ip));
 
-    strcpy((char *)wifi_config.sta.ssid, WIFI_SSID_STATION);
-    strcpy((char *)wifi_config.sta.password, WIFI_PWD);
+    // Defensive copy: prevents buffer overflow if SSID/password exceeds buffer size
+    snprintf((char *)wifi_config.sta.ssid,sizeof(wifi_config.sta.ssid),"%s",WIFI_SSID_STATION);
+    snprintf((char *)wifi_config.sta.password,sizeof(wifi_config.sta.password),"%s",WIFI_PWD);
     wifi_config.sta.threshold.authmode = WIFI_AUTH_OPEN;
     wifi_config.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
 
@@ -338,14 +369,10 @@ void WiFiDriver::initialize_wifi()
 
     hal.console->printf("WiFi Station init finished. Connecting:\n");
 
-    /* Waiting until either the connection is established (WIFI_CONNECTED_BIT) or connection failed for the maximum
-     * number of re-tries (WIFI_FAIL_BIT). The bits are set by event_handler() (see above) */
     EventBits_t bits = xEventGroupWaitBits(s_wifi_event_group,
             WIFI_CONNECTED_BIT | WIFI_FAIL_BIT,
             pdFALSE, pdFALSE, portMAX_DELAY);
 
-    /* xEventGroupWaitBits() returns the bits before the call returned, hence we can test which event actually
-     * happened. */
     if (bits & WIFI_CONNECTED_BIT) {
         ESP_LOGI(TAG, "connected to ap SSID: %s password: %s",
                  wifi_config.sta.ssid, wifi_config.sta.password);
@@ -356,7 +383,6 @@ void WiFiDriver::initialize_wifi()
         ESP_LOGE(TAG, "UNEXPECTED EVENT");
     }
 
-    /* The event will not be processed after unregister */
     ESP_ERROR_CHECK(esp_event_handler_instance_unregister(IP_EVENT, IP_EVENT_STA_GOT_IP, instance_got_ip));
     ESP_ERROR_CHECK(esp_event_handler_instance_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, instance_any_id));
     vEventGroupDelete(s_wifi_event_group);
@@ -396,12 +422,11 @@ void WiFiDriver::_wifi_thread(void *arg)
                     break;
                 }
                 if (!self->_more_data) {
-                    hal.scheduler->delay_microseconds(1000);
+                    vTaskDelay(pdMS_TO_TICKS(1));
                 }
             }
         }
-        hal.scheduler->delay_microseconds(10); // don't flog the thread if nothing to accept.
-
+        vTaskDelay(pdMS_TO_TICKS(1)); // don't flog the thread if nothing to accept.
     }
 }
 

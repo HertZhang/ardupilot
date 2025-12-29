@@ -54,17 +54,17 @@ void WiFiUdpDriver::_begin(uint32_t b, uint16_t rxS, uint16_t txS)
             return;
         }
 
-    // keep main tasks that need speed on CPU 0
-    // pin potentially slow stuff to CPU 1, as we have disabled the WDT on that core.
-    #define FASTCPU 0
-    #define SLOWCPU 1
+        // keep main tasks that need speed on CPU 0
+        // pin potentially slow stuff to CPU 1, as we have disabled the WDT on that core.
+        #define FASTCPU 0
+        #define SLOWCPU 1
 
-	if (xTaskCreatePinnedToCore(_wifi_thread2, "APM_WIFI2", Scheduler::WIFI_SS2, this, Scheduler::WIFI_PRIO2, &_wifi_task_handle, SLOWCPU) != pdPASS) {
+        if (xTaskCreatePinnedToCore(_wifi_thread2, "APM_WIFI2", Scheduler::WIFI_SS2, this, Scheduler::WIFI_PRIO2, &_wifi_task_handle, SLOWCPU) != pdPASS) {
             hal.console->printf("FAILED to create task _wifi_thread2 on SLOWCPU\n");
         } else {
-	    hal.console->printf("OK created task _wifi_thread2 for UDP on port 14550 on SLOWCPU\n"); //UDP_PORT
-    	}
-		
+            hal.console->printf("OK created task _wifi_thread2 for UDP on port 14550 on SLOWCPU\n"); //UDP_PORT
+        }
+
         _readbuf.set_size(RX_BUF_SIZE);
         _writebuf.set_size(TX_BUF_SIZE);
         _state = INITIALIZED;
@@ -105,7 +105,7 @@ uint32_t WiFiUdpDriver::txspace()
 ssize_t WiFiUdpDriver::_read(uint8_t *buf, uint16_t count)
 {
     if (!_read_mutex.take_nonblocking()) {
-        return false;
+        return 0;   // changed from 'false' to 0 for ssize_t
     }
 
     auto ret = _readbuf.read(buf, count);
@@ -121,23 +121,30 @@ bool WiFiUdpDriver::start_listen()
         accept_socket = -1;
         return false;
     }
-    int opt;
+
+    // Set socket options
+    int opt = 1;  // must initialize
     setsockopt(accept_socket, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+
+    // Optional: enable broadcast
+    int broadcastEnable = 1;
+    setsockopt(accept_socket, SOL_SOCKET, SO_BROADCAST, &broadcastEnable, sizeof(broadcastEnable));
+
     struct sockaddr_in destAddr;
     destAddr.sin_addr.s_addr = htonl(INADDR_ANY);
     destAddr.sin_family = AF_INET;
     destAddr.sin_port = htons(UDP_PORT);
+
     int err = bind(accept_socket, (struct sockaddr *)&destAddr, sizeof(destAddr));
     if (err != 0) {
         close(accept_socket);
         accept_socket = 0;
         return false;
     }
-    //memset(&client_addr, 0, sizeof(client_addr));
+
     fcntl(accept_socket, F_SETFL, O_NONBLOCK);
 
     return true;
-
 }
 
 bool WiFiUdpDriver::read_all()
@@ -148,22 +155,19 @@ bool WiFiUdpDriver::read_all()
     int count = recvfrom(accept_socket, _buffer, sizeof(_buffer) - 1, 0, (struct sockaddr *)&client_addr, &socklen);
     if (count > 0) {
         _readbuf.write(_buffer, count);
-        _read_mutex.give();
-    } else {
-        return false;
     }
     _read_mutex.give();
-    return true;
+    return (count > 0);
 }
 
 bool WiFiUdpDriver::write_data()
 {
-
     _write_mutex.take_blocking();
     struct sockaddr_in dest_addr;
-    dest_addr.sin_addr.s_addr = inet_addr("192.168.4.255");
+    dest_addr.sin_addr.s_addr = inet_addr("192.168.4.255"); // broadcast
     dest_addr.sin_family = AF_INET;
     dest_addr.sin_port = htons(UDP_PORT);
+
     int count = _writebuf.peekbytes(_buffer, sizeof(_buffer));
     if (count > 0) {
         count = sendto(accept_socket, _buffer, count, 0, (struct sockaddr *)&dest_addr, sizeof(dest_addr));
@@ -232,14 +236,14 @@ void WiFiUdpDriver::initialize_wifi()
     bzero(&wifi_config, sizeof(wifi_config));
 
 /*
-	Acting as an Access Point (softAP)
+    Acting as an Access Point (softAP)
 */
 #if !WIFI_STATION
 #ifndef WIFI_SSID
     #define WIFI_SSID "ardupilot"
 #endif
 #ifndef WIFI_CHANNEL
-	#define WIFI_CHANNEL 1
+    #define WIFI_CHANNEL 1
 #endif
 
     esp_netif_create_default_wifi_ap();
@@ -247,11 +251,11 @@ void WiFiUdpDriver::initialize_wifi()
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&cfg));
 
-
-    strcpy((char *)wifi_config.ap.ssid, WIFI_SSID);
-    strcpy((char *)wifi_config.ap.password, WIFI_PWD);
-    wifi_config.ap.ssid_len = strlen(WIFI_SSID),
-    wifi_config.ap.max_connection = WIFI_MAX_CONNECTION,
+    // Defensive copy to prevent buffer overflow if SSID/password exceeds buffer size
+    snprintf((char *)wifi_config.ap.ssid,sizeof(wifi_config.ap.ssid), "%s", WIFI_SSID);
+    snprintf((char *)wifi_config.ap.password,sizeof(wifi_config.ap.password), "%s", WIFI_PWD);
+    wifi_config.ap.ssid_len = strlen(WIFI_SSID);
+    wifi_config.ap.max_connection = WIFI_MAX_CONNECTION;
     wifi_config.ap.authmode = WIFI_AUTH_WPA2_PSK;
     wifi_config.ap.channel = WIFI_CHANNEL;
 
@@ -267,7 +271,7 @@ void WiFiUdpDriver::initialize_wifi()
                         wifi_config.ap.ssid, wifi_config.ap.password, wifi_config.ap.channel);
 
 /*
-	Acting as a Station (WiFi Client)
+    Acting as a Station (WiFi Client)
 */
 #else
 #ifndef WIFI_SSID_STATION
@@ -296,8 +300,9 @@ void WiFiUdpDriver::initialize_wifi()
                                                         NULL,
                                                         &instance_got_ip));
 
-    strcpy((char *)wifi_config.sta.ssid, WIFI_SSID_STATION);
-    strcpy((char *)wifi_config.sta.password, WIFI_PWD);
+    // Defensive copy: prevents buffer overflow if SSID/password exceeds buffer size
+    snprintf((char *)wifi_config.sta.ssid,sizeof(wifi_config.sta.ssid), "%s",WIFI_SSID_STATION);
+    snprintf((char *)wifi_config.sta.password,sizeof(wifi_config.sta.password), "%s",WIFI_PWD);
     wifi_config.sta.threshold.authmode = WIFI_AUTH_OPEN;
     wifi_config.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
 
