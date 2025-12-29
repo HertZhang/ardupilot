@@ -28,9 +28,16 @@ class Feature:
         return "enable-" + self.label.replace(" ", "-")
 
 
-# list of build options to offer NOTE: the dependencies must be
-# written as a single string with commas and no spaces,
-# eg. 'dependency1,dependency2'
+# list of build options to offer
+
+# Feature(category, label, define, description, default, dependency)
+#
+# category      : The category/group this feature belongs to
+# label         : Globally unique identifier for the feature (max 30 chars)
+# define        :  The define macro that controls whether this feature is enabled/disabled
+# description  : User visible description shown on Custom build server.
+# default      : Default state (1 = enabled, 0 = disabled)
+# dependency    : Comma-separated list of feature labels this feature depends on (a single string with commas and no spaces)
 BUILD_OPTIONS = [
     Feature('AHRS', 'EKF3', 'HAL_NAVEKF3_AVAILABLE', 'Enable EKF3', 1, None),
     Feature('AHRS', 'EKF2', 'HAL_NAVEKF2_AVAILABLE', 'Enable EKF2', 0, None),
